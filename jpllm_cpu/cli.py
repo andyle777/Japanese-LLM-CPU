@@ -1,4 +1,4 @@
-"""Command line interface: verify / gate / dry-run."""
+"""Command line interface: verify / gate / dry-run / run."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Callable
 
+from .backend import Backend
 from .runner import run_programme
 from .seat import Seat
 
@@ -44,10 +46,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_dry = sub.add_parser("dry-run", help="dry-run a prompt (no backend needed)")
     p_dry.add_argument("--prompt", required=True)
     p_dry.add_argument("--model-dir", default=None)
+
+    p_run = sub.add_parser("run", help="run a prompt through the real backend path")
+    p_run.add_argument("--model-dir", required=True)
+    p_run.add_argument("--prompt", required=True)
+    p_run.add_argument("--max-new-tokens", type=int, default=64)
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    backend_factory: Callable[[], Backend] | None = None,
+    available_bytes: int | None = None,
+) -> int:
+    """CLI entry point.
+
+    ``backend_factory`` and ``available_bytes`` are dependency seams
+    (used by the tests); command-line use leaves both as None.
+    """
     args = build_parser().parse_args(argv)
 
     if args.command == "verify":
@@ -77,6 +94,36 @@ def main(argv: list[str] | None = None) -> int:
         result = run_programme(args.prompt, seat=seat)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
+
+    if args.command == "run":
+        seat = Seat(Path(args.model_dir), available_bytes=available_bytes)
+        report = seat.verify_installation()
+        if not report["wired"]:
+            print(
+                "error: model directory is not wired: "
+                + "; ".join(report["problems"]),
+                file=sys.stderr,
+            )
+            return 1
+        if not report["activatable"]:
+            print(
+                "error: memory gate refused this run: required "
+                f"{format_bytes(report['required_bytes'])}, available "
+                f"{format_bytes(report['available_bytes'])}",
+                file=sys.stderr,
+            )
+            return 1
+        result = run_programme(
+            args.prompt,
+            seat=seat,
+            backend_factory=backend_factory,
+            max_new_tokens=args.max_new_tokens,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        if result["served_by_backend"]:
+            return 0
+        print(f"not served: {result['reason']}", file=sys.stderr)
+        return 1
 
     return 2  # pragma: no cover - argparse enforces a valid subcommand
 

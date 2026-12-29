@@ -14,11 +14,12 @@ host actually hold it?
 
 - **Pure Python 3.11+, standard library only** for the core. The package and
   its tests run fully with no third-party packages installed.
-- **Optional backend, lazy import.** If `transformers`/`torch` are present,
-  the runner can route to them. If they are absent, importing this package
-  still works and activation fails with a clear, named error
-  (`BackendUnavailable`) — never an opaque `ImportError` traceback from deep
-  inside a call.
+- **Optional backend, lazy import.** If `transformers`/`torch` are present
+  (install the `backend` extra), the runner loads the model on CPU through
+  `jpllm_cpu.backend.TransformersBackend` and generates for real. If they
+  are absent, importing this package still works and activation fails with
+  a clear, named error (`BackendUnavailable`) — never an opaque
+  `ImportError` traceback from deep inside a call.
 - **Memory gate before load.** Required bytes = weights bytes + 1 GiB
   headroom. Available RAM is read cross-platform (POSIX `sysconf`,
   Windows `GlobalMemoryStatusEx`, graceful unknown otherwise). A seat that
@@ -28,6 +29,8 @@ host actually hold it?
   checked against a manifest before anything is trusted.
 - **Honest dry runs.** With no backend, `runner` performs a dry run and
   says so in its result: `served_by_backend: False`, `dry_run: True`.
+  When a backend was attempted and refused (gate, missing backend, load
+  failure), the result carries the refusal reason verbatim.
 - **Cross-platform paths.** `pathlib` everywhere; no POSIX-only assumptions
   in shipped code paths.
 
@@ -44,6 +47,12 @@ python -m jpllm_cpu gate /path/to/llm-jp-4.2-8b-thinking
 
 # Dry run (no backend needed; result is labelled as a dry run)
 python -m jpllm_cpu dry-run --prompt "こんにちは"
+
+# Real run through the backend (requires the optional backend extra
+# and a host that passes the memory gate; refuses plainly otherwise)
+pip install "japanese-llm-cpu[backend]"
+python -m jpllm_cpu run --model-dir /path/to/llm-jp-4.2-8b-thinking \
+    --prompt "こんにちは" --max-new-tokens 64
 ```
 
 Run the tests:
@@ -51,17 +60,27 @@ Run the tests:
 ```bash
 python3 -m pytest tests/ -q
 # or, stdlib only:
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -t .
 ```
 
 ## Status
 
-**v0.1 — honest scaffolding, not a serving engine.**
+**v0.2 — the backend path is implemented.**
 
-- Verification, manifest checking, memory gate, fallback tokenizer and
-  dry-run runner: implemented and tested.
-- Real generation requires the optional backend (`transformers` + `torch`),
-  which is **not bundled** and not a hard dependency.
+- Verification, manifest checking, memory gate and fallback tokenizer:
+  implemented and tested (as in v0.1).
+- **Backend path: code-complete.** `backend.py` defines the backend
+  interface, a `TransformersBackend` (lazy torch/transformers import,
+  CPU load, gate re-checked inside `load()`), and the runner routes to
+  a backend whenever the seat gate passes, falling back to a labelled
+  dry run — with the refusal reason included — whenever it does not.
+  The full gate → load → generate path is exercised end-to-end in the
+  test suite via a deterministic `FakeBackend`.
+- **A real LLM-jp load remains unproven on this VM.** The reference
+  model's gate requirement (18,254,143,488 bytes) exceeds this host's
+  RAM, so no real generation has run here; the pending proof event is
+  the Kaggle proof run on a host that passes the gate. Nothing in this
+  repo claims otherwise.
 - **No model weights are in this repo, ever.** Weights are obtained
   separately (e.g. from Hugging Face, at a pinned revision, hash-verified
   with the manifest tools here) and live outside the repo tree.
@@ -77,13 +96,15 @@ jpllm_cpu/
   seat.py            Seat: verify installation, memory gate, activate()
   manifest.py        manifest parsing + size/SHA-256 verification
   tokenizer_iface.py tokenizer protocol + labelled fallback tokenizer
-  runner.py          dry-run programme runner (+ optional backend route)
-  cli.py             verify / gate / dry-run subcommands
+  backend.py         backend interface, TransformersBackend, FakeBackend
+  runner.py          programme runner: backend path or honest dry run
+  cli.py             verify / gate / dry-run / run subcommands
 tests/
   test_manifest.py
   test_seat.py
   test_tokenizer.py
   test_runner.py
+  test_backend.py
 DESIGN.md
 pyproject.toml
 ```

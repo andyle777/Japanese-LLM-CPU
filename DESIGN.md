@@ -24,13 +24,16 @@ model_dir ──► manifest.verify ──► seat.verify_installation ──►
                                                 │ absent
                                           BackendUnavailable (named, clear)
 
-prompt ──► runner.run_programme ──► backend present? ──► backend result
-                                  └─ no ──► dry-run result (labelled)
+prompt ──► runner.run_programme ──► seat gate ──► backend.load ──► backend.generate
+                                  │        │             │
+                                  │        │             └─ BackendUnavailable ──► dry-run result (reason carried)
+                                  │        └─ gate fails ──► dry-run result (reason carried; factory never called)
+                                  └─ no backend path ──► dry-run result (labelled)
 ```
 
 Modules are deliberately small and stdlib-only. The heavy backend is a lazy
-import inside `runner.load_backend()` / `seat.activate()`; nothing at
-package import time touches `torch` or `transformers`.
+import inside `backend.TransformersBackend.load()` / `seat.activate()`;
+nothing at package import time touches `torch` or `transformers`.
 
 ## Memory gate arithmetic
 
@@ -107,6 +110,61 @@ fallback in code, in its class name, and in every dry-run result. It must
 never be presented as the model's real tokenizer; a real backend supplies
 the model's own tokenizer through the same interface.
 
+## Backend path (v0.2)
+
+`backend.py` defines the generation interface:
+
+```python
+class Backend(Protocol):
+    name: str
+    def load(self, model_dir) -> None: ...
+    def generate(self, prompt, max_new_tokens=64) -> dict: ...
+    # returns {"text", "prompt_tokens", "completion_tokens", "elapsed_seconds"}
+```
+
+Two implementations:
+
+- **`TransformersBackend`** — the real path. Loads the model's own
+  tokenizer and a causal LM from the model directory, on CPU, via
+  `AutoTokenizer` / `AutoModelForCausalLM`. `torch`/`transformers` are
+  imported lazily inside `load()` and nowhere else. Generation decodes
+  only the newly produced tokens, under `torch.no_grad()`, and reports
+  prompt/completion token counts plus wall-clock elapsed seconds.
+- **`FakeBackend`** — a deterministic stand-in for tests and plumbing.
+  Its completion is the prompt's fallback-tokenizer pieces in reverse
+  order. It is not a model and is never presented as one; it exists so
+  the gate → load → generate path is exercised end-to-end in the test
+  suite on hosts (like the development VM) where the real model cannot
+  be loaded.
+
+### Where the gate is enforced, and why twice
+
+The gate is checked at two points, on purpose:
+
+1. **In the runner, before any backend exists.** `run_programme` verifies
+   the seat first. If the seat is not wired or not activatable, it
+   returns a dry run carrying the gate's numbers as the reason — the
+   backend factory is never called, so a refusal cannot half-load
+   anything or spend minutes importing torch for a load that is known
+   in advance to be refused.
+2. **Inside `TransformersBackend.load()`, again.** A caller using the
+   backend directly (bypassing the runner) gets the same refusal: the
+   backend builds an internal `Seat` for the model directory and raises
+   `BackendUnavailable` if it is not wired or not activatable, before
+   importing the heavy libraries. When the runner uses the default
+   factory, it passes the seat's own available-bytes reading and
+   headroom into the backend, so both checks use identical inputs
+   (including values injected by tests).
+
+Import failure and load failure inside the backend are likewise wrapped
+in `BackendUnavailable` with a plain reason; the CLI prints that reason
+and exits non-zero rather than surfacing a traceback.
+
+`Seat.activate()` (v0.1) remains the seat-level equivalent: same gate,
+same named errors, returning the raw model/tokenizer pair. The runner's
+backend path is the structured-result route built on top of the same
+rules.
+
 ## Runner honesty contract
 
 Every result dict carries:
@@ -114,11 +172,17 @@ Every result dict carries:
 - `dry_run: bool`
 - `served_by_backend: bool`
 - `served_by_fallback_tokenizer: bool` (when tokenization happened)
+- `backend: str | None` — the serving backend's name, or None (v0.2)
+- `backend_attempted: bool` — True when a backend path was tried (v0.2)
 
-A dry run echoes the prompt's token count and a deterministic placeholder
-completion marker. It never fabricates model output.
+A served result additionally carries `model_dir`, `prompt_tokens`,
+`completion_tokens` and `elapsed_seconds`. A dry run echoes the prompt's
+token count and a deterministic placeholder completion marker, and its
+`reason` states why — including, when a backend was attempted, the
+backend's refusal reason verbatim. It never fabricates model output.
+The v0.1 keys are unchanged; v0.2 only adds keys.
 
-## Non-goals for v0.1
+## Non-goals
 
 - No serving API, no server, no streaming generation.
 - No quantization, no GGUF conversion, no weight surgery.
