@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "japanese-llm-cpu"
+version = "0.1.0"
+description = "CPU-first runner/seat for Japanese large language models (LLM-jp family)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Andy" }]
+dependencies = []
+
+[project.optional-dependencies]
+backend = ["transformers", "torch"]
+
+[project.scripts]
+jpllm-cpu = "jpllm_cpu.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["jpllm_cpu*"]
