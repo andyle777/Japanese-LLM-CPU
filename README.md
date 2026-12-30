@@ -65,7 +65,8 @@ python3 -m unittest discover -s tests -t .
 
 ## Status
 
-**v0.2 — the backend path is implemented.**
+**v0.2 — the backend path is implemented.** Test suite: 32 tests,
+passing.
 
 - Verification, manifest checking, memory gate and fallback tokenizer:
   implemented and tested (as in v0.1).
