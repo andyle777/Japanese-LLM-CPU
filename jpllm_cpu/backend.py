@@ -107,8 +107,25 @@ class TransformersBackend:
                 "(the core package does not require them)"
             ) from exc
         try:
-            tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
-            model = AutoModelForCausalLM.from_pretrained(str(model_dir))
+            # trust_remote_code is deliberate, not a default to copy: the
+            # reference model's tokenizer_config.json carries an auto_map
+            # to a tokenizer class shipped inside the model directory
+            # itself (llmjp4_tokenizer.Llmjp4Tokenizer). Verified locally
+            # (transformers 5.27.1, 1 Jan 2027): without this flag,
+            # AutoTokenizer silently substitutes a generic tokenizers
+            # backend built from tokenizer.json; with it, the model's
+            # own Llmjp4Tokenizer loads. This project's contract is that
+            # a real backend uses the model's own tokenizer, so the
+            # flag is required for the load to be the load it claims
+            # to be. The directory is local and is expected to have
+            # been hash-verified before load (see manifest.py);
+            # trusting its code is the documented trade.
+            tokenizer = AutoTokenizer.from_pretrained(
+                str(model_dir), trust_remote_code=True
+            )
+            model = AutoModelForCausalLM.from_pretrained(
+                str(model_dir), trust_remote_code=True
+            )
             model.eval()
         except Exception as exc:
             raise BackendUnavailable(
@@ -126,10 +143,16 @@ class TransformersBackend:
         started = time.perf_counter()
         input_ids = self._tokenizer(prompt, return_tensors="pt").input_ids
         prompt_tokens = int(input_ids.shape[1])
+        generate_kwargs: dict[str, Any] = {"max_new_tokens": max_new_tokens}
+        pad_token_id = getattr(self._tokenizer, "pad_token_id", None)
+        if pad_token_id is not None:
+            # Stated explicitly: open-ended generation otherwise guesses
+            # the pad token from the EOS token, which mislabels padding
+            # for tokenizers (like the reference model's) whose pad
+            # token is a distinct id.
+            generate_kwargs["pad_token_id"] = pad_token_id
         with torch.no_grad():
-            output_ids = self._model.generate(
-                input_ids, max_new_tokens=max_new_tokens
-            )
+            output_ids = self._model.generate(input_ids, **generate_kwargs)
         new_ids = output_ids[0][prompt_tokens:]
         text = self._tokenizer.decode(new_ids, skip_special_tokens=True)
         elapsed = time.perf_counter() - started

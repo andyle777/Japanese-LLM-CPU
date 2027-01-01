@@ -30,10 +30,37 @@ class BackendUnavailable(RuntimeError):
     """Raised when the optional heavy backend is not installed."""
 
 
+def _linux_memavailable_bytes(meminfo_path: str = "/proc/meminfo") -> int | None:
+    """``MemAvailable`` from /proc/meminfo, in bytes; ``None`` if absent.
+
+    MemAvailable is the kernel's own estimate of memory available for
+    new workloads without swapping: free pages PLUS reclaimable page
+    cache. That distinction decided a real proof run (1 Jan 2027): on
+    Kaggle, after assembling the 17 GB weights file, the sysconf
+    free-pages figure had collapsed to ~5.1 GB (the assembly write was
+    sitting in page cache) and the gate refused a host whose
+    MemAvailable was ~28 GB -- a refusal of a load that would have
+    fitted. Free pages alone understate what a loader can actually
+    claim; MemAvailable is the honest pre-flight figure.
+    """
+    try:
+        with open(meminfo_path, encoding="ascii", errors="ignore") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    return int(parts[1]) * 1024  # meminfo reports KiB
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def available_ram_bytes() -> int | None:
     """Available RAM in bytes, cross-platform; ``None`` when unknown.
 
-    POSIX: ``SC_AVPHYS_PAGES * SC_PAGE_SIZE`` (falling back to total pages).
+    Linux: ``MemAvailable`` from /proc/meminfo (see
+    :func:`_linux_memavailable_bytes` for why free pages are not used).
+    Other POSIX: ``SC_AVPHYS_PAGES * SC_PAGE_SIZE`` (falling back to
+    total pages).
     Windows: ``GlobalMemoryStatusEx`` via ctypes.
     Any failure returns ``None`` -- unknown is never treated as sufficient.
     """
@@ -59,6 +86,10 @@ def available_ram_bytes() -> int | None:
             return None
         except Exception:
             return None
+    if sys.platform.startswith("linux"):
+        mem_available = _linux_memavailable_bytes()
+        if mem_available is not None:
+            return mem_available
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
         try:
@@ -198,6 +229,16 @@ class Seat:
                 "'torch' to activate a seat (the core package does not "
                 "require them)"
             ) from exc
-        tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir))
-        model = AutoModelForCausalLM.from_pretrained(str(self.model_dir))
+        # trust_remote_code=True for the same reason as in
+        # backend.TransformersBackend.load: the reference model's
+        # tokenizer is a class shipped inside the model directory
+        # (auto_map in tokenizer_config.json), and without the flag
+        # transformers silently substitutes a generic backend for it;
+        # see backend.py for the verified detail.
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(self.model_dir), trust_remote_code=True
+        )
+        model = AutoModelForCausalLM.from_pretrained(
+            str(self.model_dir), trust_remote_code=True
+        )
         return {"model": model, "tokenizer": tokenizer}

@@ -58,8 +58,22 @@ constant so it can be argued with.
 
 Available RAM is read as follows:
 
-- **POSIX:** `os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")`
-  for total, and `SC_AVPHYS_PAGES` for available where present.
+- **Linux:** `MemAvailable` from `/proc/meminfo` — the kernel's own
+  estimate of memory available for new workloads without swapping
+  (free pages plus reclaimable page cache). Free pages alone
+  (`SC_AVPHYS_PAGES`) are *not* used on Linux: they collapse after any
+  large file write because the written data sits in page cache. That
+  measurement error decided a real run — the first Kaggle real-load
+  proof (1 Jan 2027) assembled the 17 GB weights file, then read
+  ~5.1 GB "available" by free pages and refused, on a host whose
+  MemAvailable was ~28 GB. The gate arithmetic did not change; the
+  measurement became the honest one. (The Cell-DNA seat this project
+  was designed alongside reads MemAvailable the same way, and its
+  31 Dec 2026 Kaggle proof passed its gate post-assembly with
+  32,622,018,560 B reported.)
+- **Other POSIX:** `os.sysconf("SC_AVPHYS_PAGES") *
+  os.sysconf("SC_PAGE_SIZE")` for available (falling back to total
+  pages) — no /proc/meminfo exists there to do better.
 - **Windows:** `ctypes.windll.kernel32.GlobalMemoryStatusEx` with a
   `MEMORYSTATUSEX` structure; `ullAvailPhys` is the available figure.
 - **Anything else / any failure:** `None` — the gate reports
@@ -130,6 +144,19 @@ Two implementations:
   imported lazily inside `load()` and nowhere else. Generation decodes
   only the newly produced tokens, under `torch.no_grad()`, and reports
   prompt/completion token counts plus wall-clock elapsed seconds.
+  Both `from_pretrained` calls pass `trust_remote_code=True`
+  (v0.3): the reference model's `tokenizer_config.json` carries an
+  `auto_map` to a tokenizer class shipped inside the model directory
+  (`llmjp4_tokenizer.Llmjp4Tokenizer`), and without the flag
+  transformers silently substitutes a generic tokenizers backend —
+  verified locally on transformers 5.27.1 against the real model
+  directory (generic `TokenizersBackend` without the flag,
+  `Llmjp4Tokenizer` with it). A backend that tokenizes with a
+  substitute is not serving the model's own tokenizer, whatever it
+  calls itself; the model directory is local and hash-verified
+  before load, so trusting its code is the documented trade.
+  Generation also passes the tokenizer's `pad_token_id` explicitly
+  when it has one, rather than letting generation guess it from EOS.
 - **`FakeBackend`** — a deterministic stand-in for tests and plumbing.
   Its completion is the prompt's fallback-tokenizer pieces in reverse
   order. It is not a model and is never presented as one; it exists so
@@ -164,6 +191,30 @@ and exits non-zero rather than surfacing a traceback.
 same named errors, returning the raw model/tokenizer pair. The runner's
 backend path is the structured-result route built on top of the same
 rules.
+
+## Real-load proof (v0.3)
+
+`scripts/real_load_proof.py` is the proof event as a programme: it
+verifies the weights (size + streamed SHA-256) when given the expected
+values, prints the seat report, then loads and generates through
+`TransformersBackend` — the same code path a user runs, never
+`FakeBackend` — and prints grep-able verdict lines (`VERIFY_OK`,
+`REAL_LOAD_OK`, `GENERATED` / `GENERATED_TEXT`,
+`REAL_LOAD_PROOF_DONE`, or a `*_FAILED` line with the reason).
+
+The proof host is a Kaggle CPU kernel
+(`andyle777/japanese-llm-cpu-real-load-proof`) because the
+development VM cannot hold the model (see the 29 Dec 2026 attempt
+record: resident, swap and mmap routes all closed by the host). The
+kernel attaches this repository as a dataset (so the code under proof
+is this tree, byte for byte), assembles the weights from the nine
+part datasets of the verified artefact, and invokes the script with
+the expected size and SHA-256. Run history: v1 (1 Jan 2027) failed at
+the gate on the free-pages measurement error described in the gate
+section above; v2, with the `MemAvailable` reader as the only change,
+completed — `VERIFY_OK`, seat activatable (18,254,177,656 required
+vs 32,406,478,848 available), 291 weight tensors loaded, 16 tokens
+generated in 30.5 s, `REAL_LOAD_PROOF_DONE`.
 
 ## Runner honesty contract
 

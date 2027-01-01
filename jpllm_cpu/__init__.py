@@ -9,7 +9,7 @@ from .manifest import ManifestError, verify_manifest
 from .seat import BackendUnavailable, Seat, SeatUnavailable, available_ram_bytes, gate_decision
 from .tokenizer_iface import FallbackTokenizer, Tokenizer
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Backend",

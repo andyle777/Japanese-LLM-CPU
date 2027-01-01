@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "japanese-llm-cpu"
-version = "0.2.0"
+version = "0.3.0"
 description = "CPU-first runner/seat for Japanese large language models (LLM-jp family)"
 readme = "README.md"
 requires-python = ">=3.11"

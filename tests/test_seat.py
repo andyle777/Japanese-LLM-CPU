@@ -3,7 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from jpllm_cpu.seat import HEADROOM_BYTES, Seat, SeatUnavailable, gate_decision
+from jpllm_cpu.seat import (
+    HEADROOM_BYTES,
+    Seat,
+    SeatUnavailable,
+    _linux_memavailable_bytes,
+    gate_decision,
+)
 
 
 def make_model_dir(root: Path, weights_size: int = 2048) -> Path:
@@ -75,6 +81,42 @@ class TestSeat(unittest.TestCase):
         report = seat.verify_installation()
         self.assertFalse(report["wired"], report)
         self.assertEqual(report["weights_bytes"], 0)
+
+
+class TestLinuxMemAvailable(unittest.TestCase):
+    """The Linux available-RAM figure is MemAvailable (free + reclaimable
+    cache), not free pages alone -- a free-pages reading collapses after
+    any large file write and refused a fittable load on Kaggle
+    (1 Jan 2027 proof run v1)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_meminfo(self, text: str) -> str:
+        path = self.root / "meminfo"
+        path.write_text(text, encoding="ascii")
+        return str(path)
+
+    def test_parses_memavailable_kib_to_bytes(self):
+        path = self._write_meminfo(
+            "MemTotal:       33000000 kB\n"
+            "MemFree:         5000000 kB\n"
+            "MemAvailable:   28000000 kB\n"
+        )
+        self.assertEqual(_linux_memavailable_bytes(path), 28000000 * 1024)
+
+    def test_missing_memavailable_returns_none(self):
+        path = self._write_meminfo("MemTotal:       33000000 kB\n")
+        self.assertIsNone(_linux_memavailable_bytes(path))
+
+    def test_missing_file_returns_none(self):
+        self.assertIsNone(
+            _linux_memavailable_bytes(str(self.root / "does-not-exist"))
+        )
 
 
 if __name__ == "__main__":

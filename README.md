@@ -65,7 +65,7 @@ python3 -m unittest discover -s tests -t .
 
 ## Status
 
-**v0.2 — the backend path is implemented.** Test suite: 32 tests,
+**v0.3 — a real LLM-jp load is proven.** Test suite: 36 tests,
 passing.
 
 - Verification, manifest checking, memory gate and fallback tokenizer:
@@ -77,11 +77,29 @@ passing.
   dry run — with the refusal reason included — whenever it does not.
   The full gate → load → generate path is exercised end-to-end in the
   test suite via a deterministic `FakeBackend`.
-- **A real LLM-jp load remains unproven on this VM.** The reference
-  model's gate requirement (18,254,143,488 bytes) exceeds this host's
-  RAM, so no real generation has run here; the pending proof event is
-  the Kaggle proof run on a host that passes the gate. Nothing in this
-  repo claims otherwise.
+- **Real load proven on Kaggle, 1 Jan 2027.** Kernel
+  `andyle777/japanese-llm-cpu-real-load-proof` v2, running this repo's
+  own `scripts/real_load_proof.py` against the hash-verified
+  LLM-jp-4.2-8b-thinking weights (17,180,435,832 bytes, sha256
+  `0d575a77…c5063ccce`): `VERIFY_OK`, seat wired and activatable
+  (required 18,254,177,656 bytes vs 32,406,478,848 available),
+  `REAL_LOAD_OK`, and a real 16-token generation (prompt
+  「こんにちは、今日は」, 30.5 s on the Kaggle CPU host) ending in
+  `REAL_LOAD_PROOF_DONE`. The v1 run of the same kernel is also part
+  of the record: it failed at the gate because the Linux
+  available-RAM reader counted free pages only, which collapse after
+  assembling a 17 GB file; the reader now uses `MemAvailable` (see
+  DESIGN.md), and v2 passed with that fix as the only change.
+- **Two v0.3 backend fixes came out of the proof work:**
+  `from_pretrained` now passes `trust_remote_code=True` (without it,
+  transformers silently substitutes a generic tokenizer backend for
+  the model's own `Llmjp4Tokenizer` — verified locally), and
+  generation passes the tokenizer's `pad_token_id` explicitly.
+- **Still true: no real load on the development VM.** The reference
+  model's gate requirement exceeds this host's RAM, and a 29 Dec 2026
+  attempt record shows the BF16 artefact cannot be resident,
+  swap-backed or mmap-streamed there. The proof host is Kaggle; the
+  claim is exactly as large as that evidence and no larger.
 - **No model weights are in this repo, ever.** Weights are obtained
   separately (e.g. from Hugging Face, at a pinned revision, hash-verified
   with the manifest tools here) and live outside the repo tree.
@@ -106,6 +124,10 @@ tests/
   test_tokenizer.py
   test_runner.py
   test_backend.py
+scripts/
+  real_load_proof.py the real-load proof event (verify + seat + load
+                     + generate, structured verdict lines; run by the
+                     Kaggle proof kernel against this exact tree)
 DESIGN.md
 pyproject.toml
 ```
